@@ -843,6 +843,21 @@ setInterval(() => {
     else if (busy.on && t > 4000 + busy.text.length * 450) { busy = null; synth.cancel(); quietUntil = Date.now() + 250; } }
   pump();
 }, 150);
+// A quiet looping track while the guide runs. Speech alone doesn't count as media playback, so a car
+// may stay on the radio or let the Bluetooth audio link sleep; this makes the page a media source.
+const track = (() => {
+  const rate = 8000, n = rate * 10, b = new DataView(new ArrayBuffer(44 + n * 2));
+  const w = (o, t) => [...t].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); b.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true);
+  b.setUint32(24, rate, true); b.setUint32(28, rate * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); w(36, 'data'); b.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) b.setInt16(44 + i * 2, Math.round(12 * Math.sin(i * 2 * Math.PI * 50 / rate)), true);
+  const a = new Audio(URL.createObjectURL(new Blob([b], {type: 'audio/wav'}))); a.loop = true; return a;
+})();
+function hold() {
+  if (!voice || !running) return;
+  track.play().catch(() => {});
+  if ('mediaSession' in navigator && window.MediaMetadata) navigator.mediaSession.metadata = new MediaMetadata({title: '仙人掌环线语音导览', artist: 'Saguaro'});
+}
 const ahead = d => d < 90 ? '就在前面，' : '前方' + Math.round(d / 50) * 50 + '米，';
 
 function banner(a, b, cls) { $('msg').textContent = a; $('sub').textContent = b; $('top').className = cls || ''; }
@@ -928,12 +943,12 @@ function onErr(e) {
 async function awake() { try { if (navigator.wakeLock && document.visibilityState === 'visible') lock = await navigator.wakeLock.request('screen'); } catch {} }
 function begin() {
   running = true; follow = true; s = mark = last = null; dir = 1; offN = 0; ended = false; shown = undefined;
-  $('setup').hidden = true; $('nav').hidden = false; map.invalidateSize(); show(STOPS[0]); $('dist').textContent = '定位中'; awake();
+  $('setup').hidden = true; $('nav').hidden = false; map.invalidateSize(); show(STOPS[0]); $('dist').textContent = '定位中'; awake(); hold();
 }
 function stop() {
   running = false; if (watch !== null) navigator.geolocation.clearWatch(watch); watch = null;
   if (demo) { clearInterval(demo); demo = null; told = new Set(keep); driven = 0; }
-  if (lock) lock.release().catch(() => {}); lock = null; hush();
+  if (lock) lock.release().catch(() => {}); lock = null; hush(); track.pause();
   if (dot) { dot.remove(); ring.remove(); dot = ring = null; }
   $('setup').hidden = false; $('nav').hidden = true; $('follow').hidden = true; map.invalidateSize(); fit(); paint(null);
   banner('仙人掌环线语音导览', 'Saguaro 国家公园东区，8 英里单行环线'); save();
@@ -951,8 +966,8 @@ $('demo').onclick = () => {
   demo = setInterval(() => { x += (queue.length || busy) && voice && synth && synth.speaking ? pace / 6 : pace; step(along(DATA.loop, Math.min(x, LOOP)), 8, 12); }, 500);
 };
 $('end').onclick = stop;
-$('say').onclick = () => { if (!voice) $('snd').click(); if (shown) talk(shown.name + '。' + shown.text, true); };
-$('snd').onclick = () => { voice = !voice; $('snd').textContent = voice ? '语音开' : '语音关'; if (!voice) hush(); save(); };
+$('say').onclick = () => { if (!voice) $('snd').click(); hold(); if (shown) talk(shown.name + '。' + shown.text, true); };
+$('snd').onclick = () => { voice = !voice; $('snd').textContent = voice ? '语音开' : '语音关'; if (!voice) { hush(); track.pause(); } else hold(); save(); };
 $('follow').onclick = () => { follow = true; $('follow').hidden = true; if (fix) map.setView(fix.at, 15); };
 map.on('dragstart', () => { if (running) { follow = false; $('follow').hidden = false; } });
 document.addEventListener('visibilitychange', () => { if (running && document.visibilityState === 'visible') awake(); });
