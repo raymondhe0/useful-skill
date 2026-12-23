@@ -682,6 +682,7 @@ button,a.b{font:inherit;font-weight:700;border:0;border-radius:10px;min-height:4
 #card{padding:12px 16px calc(12px + env(safe-area-inset-bottom));border-top:4px solid var(--o);display:grid;gap:10px}
 .big{display:flex;align-items:baseline;gap:10px;justify-content:space-between}
 #name{font-size:21px;font-weight:800;line-height:1.25}#dist{font-size:26px;font-weight:800;white-space:nowrap;font-variant-numeric:tabular-nums}
+#hint{background:#fff0d6;border-radius:8px;padding:8px 12px;font-size:15px}
 #text{max-height:21vh;overflow-y:auto;font-size:16px}
 .row{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px}
 #go{min-height:60px;font-size:19px}
@@ -706,6 +707,7 @@ button,a.b{font:inherit;font-weight:700;border:0;border-radius:10px;min-height:4
  </div>
  <div id="nav" hidden>
   <div class="big"><div id="name"></div><div id="dist"></div></div>
+  <div id="hint" hidden>手机没有出声。先把媒体音量调大，再看声音是不是连去了车上的蓝牙。还不行，就在手机设置里搜「文字转语音」，装上中文语音。</div>
   <div id="text"></div>
   <div class="row"><button id="say" class="main">重听</button><button id="snd">语音开</button><button class="all">站点</button><button id="end">结束</button></div>
  </div>
@@ -807,21 +809,40 @@ let dot, ring;
 
 // ---------- voice: one sentence at a time, because some phones cut long speech short
 const synth = window.speechSynthesis;
+// Android browsers may drop a sentence spoken right after cancel(), and may never report that the
+// cancelled one ended. So wait a moment after cancelling, and never rely on the end event alone.
+let busy = null, quietUntil = 0, fails = 0;
 function talk(text, urgent) {
-  if (!voice || !synth) return;
-  if (urgent) { queue = []; synth.cancel(); }
+  if (!voice || !synth) { if (!synth) hint(true); return; }
+  if (urgent) hush();
   queue.push(...text.match(/[^。！？]+[。！？]?/g)); pump();
 }
-let busy = null;
-function pump() {
-  if (busy && !synth.speaking && !synth.pending) busy = null;
-  if (busy || !queue.length) return;
-  const u = busy = new SpeechSynthesisUtterance(queue.shift()); u.lang = 'zh-CN';
-  const v = synth.getVoices().find(x => /^zh[-_](CN|Hans)/i.test(x.lang)); if (v) u.voice = v;
-  u.onend = u.onerror = () => { if (busy === u) busy = null; pump(); };
-  synth.speak(u);
+function hush() {
+  queue = [];
+  if (synth && (busy || synth.speaking || synth.pending)) { synth.cancel(); quietUntil = Date.now() + 250; }
+  busy = null;
 }
-function hush() { queue = []; busy = null; if (synth) synth.cancel(); }
+function hint(on) { $('hint').hidden = !on; }
+function pump() {
+  if (busy || !queue.length || Date.now() < quietUntil) return;
+  const text = queue.shift(), u = new SpeechSynthesisUtterance(text), me = busy = {u, text, at: Date.now(), on: false};
+  u.lang = 'zh-CN';
+  const v = fails ? null : synth.getVoices().find(x => /^zh[-_](CN|Hans)/i.test(x.lang)); if (v) u.voice = v;
+  u.onstart = () => { me.on = true; me.at = Date.now(); fails = 0; hint(false); };
+  u.onend = () => { if (busy === me) { busy = null; pump(); } };
+  u.onerror = () => { if (busy === me) retry(me); };
+  synth.resume(); synth.speak(u);
+}
+function retry(me) {                    // said nothing: try the sentence again, then tell the person
+  busy = null; synth.cancel(); quietUntil = Date.now() + 300;
+  if (++fails < 3) queue.unshift(me.text); else { hint(true); queue = []; fails = 1; }
+}
+setInterval(() => {
+  if (busy) { const t = Date.now() - busy.at;
+    if (!busy.on && t > 3500) retry(busy);
+    else if (busy.on && t > 4000 + busy.text.length * 450) { busy = null; synth.cancel(); quietUntil = Date.now() + 250; } }
+  pump();
+}, 150);
 const ahead = d => d < 90 ? '就在前面，' : '前方' + Math.round(d / 50) * 50 + '米，';
 
 function banner(a, b, cls) { $('msg').textContent = a; $('sub').textContent = b; $('top').className = cls || ''; }
@@ -930,7 +951,7 @@ $('demo').onclick = () => {
   demo = setInterval(() => { x += (queue.length || busy) && voice && synth && synth.speaking ? pace / 6 : pace; step(along(DATA.loop, Math.min(x, LOOP)), 8, 12); }, 500);
 };
 $('end').onclick = stop;
-$('say').onclick = () => shown && talk(shown.name + '。' + shown.text, true);
+$('say').onclick = () => { if (!voice) $('snd').click(); if (shown) talk(shown.name + '。' + shown.text, true); };
 $('snd').onclick = () => { voice = !voice; $('snd').textContent = voice ? '语音开' : '语音关'; if (!voice) hush(); save(); };
 $('follow').onclick = () => { follow = true; $('follow').hidden = true; if (fix) map.setView(fix.at, 15); };
 map.on('dragstart', () => { if (running) { follow = false; $('follow').hidden = false; } });
@@ -939,7 +960,7 @@ document.addEventListener('visibilitychange', () => { if (running && document.vi
 // ---------- list of stops
 $('items').innerHTML = STOPS.map((p, i) => `<section id="st${i}"><h3>${i + 1}. ${p.name}</h3><small>${p.line === 'loop' ? '环线 ' + (p.s / 1609.34).toFixed(1) + ' 英里处' : '支路上'}</small><p>${p.text}</p>
 <div class="row"><button data-i="${i}">听讲解</button><a class="b" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${p.at}&travelmode=driving">Google Maps</a></div></section>`).join('');
-$('items').onclick = e => { const i = e.target.dataset.i; if (i) talk(STOPS[i].name + '。' + STOPS[i].text, true); };
+$('items').onclick = e => { const i = e.target.dataset.i; if (i && !voice) $('snd').click(); if (i) talk(STOPS[i].name + '。' + STOPS[i].text, true); };
 function openList(i) { $('list').hidden = false; const e = $('st' + (i ?? 0)); if (i === undefined) $('list').scrollTop = 0; else e.scrollIntoView(); }
 document.querySelectorAll('.all').forEach(b => b.onclick = () => openList(shown && running ? STOPS.indexOf(shown) : undefined));
 $('close').onclick = () => $('list').hidden = true;
